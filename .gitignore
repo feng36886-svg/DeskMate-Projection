@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.ruff_cache/
+*.py[cod]
+dist/
+build/
+*.spec
+*.log
+*.json
+*.epcb2
+*.epro2
+*.eprj3
+*.kicad_pcb
+!examples/FirstLight.kicad_pcb
