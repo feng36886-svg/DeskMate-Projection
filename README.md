@@ -1,6 +1,37 @@
 # DeskMate Projection · 实物投影助手
 
-从设计文件到手边的操作。电脑展示底图和步骤，投影仪把取件框、箭头和落位框投到固定的平面上。每做完一步，由你核对并确认。整个操作过程可以离线完成。
+有图纸时，电脑展示底图和步骤，投影仪把取件框、箭头和落位框投到固定的平面上。没有图纸时，可以从摄像头或照片开始，检查眼前的物件。手动指示和本机识别都可以离线运行。
+
+## 现场助手
+
+首页点「现场助手」，或运行 `python app.py --eye`。打开相机、照片或「试用」。相机编号从 0 开始。点击画面即可指定位置，右侧显示标记时的局部放大。可选「可能有问题」或「需要近看」。Esc 撤回，B 暂停指示。
+
+![用方向键示例图测试本机识别](docs/eye.png)
+
+**本机识别** 使用本机视觉模型。设置 DESK_VISION_PORT、DESK_VISION_MODEL 和可选的 DESK_VISION_KEY 即可接入运行在 127.0.0.1 的图文 chat completions 服务。也可在应用数据目录 DeskMatePCB 下用 vision-local.json 指明 llama.cpp 的 server、weights、projector 三个绝对路径，projector 是视觉投影权重文件。只使用自己信任的本地配置和可执行文件。模型首次加载需要时间，识别期间可以撤回。可疑点是待复核的提示。
+
+**在实物上指位置** 需要固定相机与投影仪。按 Win + P 选择扩展，在现场助手里选择投影屏幕并打开投影。先在摄像头画面点平面工作区的左上、右上、右下、左下四角，再拖动投影十字与实物上的同四点对齐。确认后，区域内的标记会用红圈指示，区域外只在电脑画面显示。投影只显示光圈。标记约 12 秒后自动清除。遮挡检测基于像素变化，可能漏检或误判。移动设备或物件后请重新对齐。程序没有驱动实体激光器、云台或机械臂。
+
+### 给 AI 助手使用的 MCP 插件
+
+在运行环境中安装 requirements-mcp.txt。下面示范在项目目录里注册 [Codex 本地工具](https://developers.openai.com/codex/mcp/)，使用 [Python MCP SDK](https://github.com/modelcontextprotocol/python-sdk) 的 stdio 接口。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe check_mcp.py
+codex mcp add deskmate_eye -- (Resolve-Path .\.venv\Scripts\python.exe).Path -B (Resolve-Path .\eye_mcp.py).Path
+```
+
+在现场助手中打开画面，确认「授权助手」后，同一系统账户下的本地进程可通过本机管道按需取图。授权最多 10 分钟，也可主动停止，关闭窗口或切换来源自动撤销。图片会进入发起调用的助手对话，可能由云端处理。插件不能自行启动相机或投影。没有授权时，接口不会提供画面。
+
+| 工具 | 用法 |
+| --- | --- |
+| desk_look | 取一张当前图像和 30 秒内有效的 frame_id。静态图标记为 still |
+| desk_point | 用当前帧标出可见物体或需复核的位置。x 和 y 范围为 0 到 1000，左上为原点 |
+| desk_closer | 标出需要靠近看的位置，给出请求理由并返回原画面的局部裁切 |
+| desk_clear | 撤回标记并作废旧帧，防止迟到的回复再次点亮 |
+
+每次指示消耗一次 frame_id。拿不准时请补拍近照。未启用 MCP 的环境可以正常使用本机识别。删除注册可运行 `codex mcp remove deskmate_eye`。
 
 ![软件中的方向键装配示例](docs/guide.png)
 

@@ -63,6 +63,7 @@ class Desk(DisplayControls, QMainWindow):
             storage or QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
         )
         self.guide = None
+        self.eye = None
         self.board = None
         self.output = None
         self.black = self.checked = self.calibrating = self.net_mode = False
@@ -108,8 +109,11 @@ class Desk(DisplayControls, QMainWindow):
         layout.addWidget(self.stack, 1)
         home, box = panel()
         box.addStretch()
-        box.addWidget(label("把图纸变成实物上的分步指引", "logo"), 0, Qt.AlignHCenter)
-        box.addWidget(label("拖入设计文件，或选一个例子先走一遍。", "sub"), 0, Qt.AlignHCenter)
+        box.addWidget(label("看现场，指位置", "logo"), 0, Qt.AlignHCenter)
+        box.addWidget(label("可以直接看摄像头或照片，也可以从设计文件开始。", "sub"), 0, Qt.AlignHCenter)
+        box.addWidget(
+            button("   现场助手    ·    摄像头与指示   ", self.open_eye, True), 0, Qt.AlignHCenter
+        )
         box.addSpacing(22)
         options = QHBoxLayout()
         options.setSpacing(20)
@@ -271,6 +275,17 @@ class Desk(DisplayControls, QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.pulse)
         self.timer.start(530)
+
+    def open_eye(self):
+        from eye import EyeWindow
+
+        self.stop()
+        self.eye = EyeWindow(self)
+        if self.isMaximized():
+            self.eye.showMaximized()
+        else:
+            self.eye.show()
+        self.hide()
 
     def paper(self, filename="FirstLight.pdf"):
         from PySide6.QtCore import QUrl
@@ -908,6 +923,12 @@ def main():
             pdfplan = read_plan(SAMPLE.parent.parent / "output" / "pdf" / "FirstLight.pdf")
             ok = ok and pdfplan.width > 0
             guide.close()
+            window.open_eye()
+            eye = window.eye
+            eye.load_still(pdfplan.image)
+            eye.click_at(0.4, 0.5)
+            ok = ok and eye.scene.marker is not None and not eye.grab().isNull()
+            eye.close()
             window.close()
             return 0 if ok else 3
     window = Desk()
@@ -916,7 +937,9 @@ def main():
         window.showMaximized()
     else:
         window.show()
-    if len(sys.argv) > 1:
+    if sys.argv[1:] == ["--eye"]:
+        window.open_eye()
+    elif len(sys.argv) > 1:
         window.open(sys.argv[1])
     return app.exec()
 
