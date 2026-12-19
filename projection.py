@@ -111,7 +111,9 @@ def paint(p, s):
                 path(a.corners + [a.corners[0]])
         return
     title = detail = footer = ""
-    if s.net_mode:
+    if hasattr(s, "draw_guide"):
+        title, detail, footer = s.draw_guide(p, t, scale)
+    elif s.net_mode:
         net = b.nets.get(s.net)
         if net is None:
             return
@@ -232,7 +234,7 @@ class Surface(QWidget):
             if min(d) * k < 32:
                 s.select_corner(d.index(min(d)))
                 self.drag = True
-        elif not s.net_mode:
+        elif not s.net_mode and not hasattr(s, "draw_guide"):
             t = transform(s)
             choices = [
                 (math.dist(t.map(QPointF(*part.center)).toTuple(), pos.toTuple()), i)

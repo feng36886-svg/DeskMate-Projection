@@ -1,14 +1,48 @@
-# DeskMate Projection · PCB 实物投影助手
+# DeskMate Projection · 实物投影助手
 
-把 PCB 工程变成投在实物上的视觉说明书。选一组料，找到袋子，看着板上的光逐颗放好。想知道一根线去了哪里，就选中网络，让走向和端点亮起来。
+从设计文件到手边的操作。电脑展示底图和步骤，投影仪把取件框、箭头和落位框投到固定的平面上。每做完一步，由你核对并确认。整个操作过程可以离线完成。
 
-适合手工贴装和查线。桌面程序离线运行，电脑负责操作，扩展屏上的投影仪负责指位置。现阶段用人眼检查对齐和装配结果，软件没有连接摄像头或控制焊接工具。
+![软件中的方向键装配示例](docs/guide.png)
+
+## 运行
+
+安装 Python 3.12，下载并解压项目，在 Windows 上双击 **start.cmd**。首次运行会在项目内创建虚拟环境并下载依赖。如果已有本地打包版本，启动 DeskMate.exe，保留旁边的 _internal 文件夹。
+
+## 先用四张纸片体验
+
+1. 首页点「试用方向键装配」。程序从[示例 SVG](examples/ArrowKeys.svg) 读取四个步骤。电脑上能直接编辑和预览。
+2. 想试实物投影，可以打印[方向键练习纸](output/pdf/ArrowKeys.pdf)。剪下四张纸键帽，按方向放到左侧的深色格子里。
+3. 用 HDMI 接投影仪，按 Win + P 选「扩展」。选择投影屏幕，点「打开投影」。在电脑预览中拖动四角，对准练习纸的四个十字。核对中间位置后确认。
+4. 青色虚框告诉你从哪里拿，黄色实框标出放哪里。核对箭头朝向，按空格确认并继续。左右键切换，B 黑屏，Esc 关闭投影。输入文字时先离开文本框再使用快捷键。
+
+![投影窗口的画面预览，未经实物拍摄](docs/guide-output.png)
+
+## 制作自己的说明书
+
+- 导入 PNG、JPEG、BMP、WebP、静态 SVG 或 PDF 单页。选择能对应到实际平面的底图，例如裁好的正视图、定位模板或俯拍图。把零件和操作区域放在同一个平面上，保留能对准的四个角。
+- 点击「取件框」后拖框，松开会切到「落位框」。单击可标一个小位置。只标落位也可以。在右侧写下拿什么、怎么做、怎么确认。按「添加步骤」继续。可以重新排序、修改或删除。
+- 保存为 .dguide 后，别人只需这个文件和软件就能接着用。文件含整张底图和步骤，分享前检查隐私。四角校准单独保存在本机，重新投影时需要再确认。
+- 普通图片和 PDF 由人标注，软件不会从照片猜零件或工艺。带步骤标记的 SVG 可以直接生成草稿。导入后先核对每一框，尤其是旋转图形、图层和组合对象。平面变换无法补偿明显高度差、移动和镜头畸变。实物投影精度需要在设备上测量。
+
+### 给设计工具和其他程序的接口
+
+可在静态 SVG 的矩形、圆、椭圆、路径、多边形、组或 use 对象上写入以下属性。文件中的出现顺序就是初始步骤顺序。带 Inkscape 标签的支持对象也会作为候选步骤导入。取件位置和落位位置用对象外接矩形表示。
+
+```xml
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+  <rect id="bin" x="10" y="20" width="30" height="30"/>
+  <rect x="130" y="40" width="30" height="30" data-step="上键"
+        data-from="bin" data-action="移到黄框" data-check="箭头朝上"/>
+</svg>
+```
+
+.dguide 是 UTF-8 JSON。format 固定为 deskmate.guide/1，name 是标题，png 是 Base64 编码的 PNG，steps 是有序数组。每一步含 name、action、check 三个短文本，以及 source 和 target。框用 [左, 上, 右, 下] 表示，坐标范围 0 到 1，原点在完整底图左上。缺失的框用 null 表示。未设 target 时停止该步投影提示。最多 500 步，单文件上限 64 MB。见 guide_data.py 和 test_guides.py。
+
+## PCB 贴装与查线
 
 ![用配套纸板演示 R12 和同组待贴位置](docs/placement.png)
 
-## 先在纸上试一遍
-
-1. 在 Windows 上安装 Python 3.12，下载并解压整个项目，双击 **start.cmd**。首次运行会在项目内创建虚拟环境并从 Python 包索引安装依赖。如果已有本地打包版本，直接启动 DeskMatePCB.exe 并保留旁边的 _internal 文件夹。
+1. 在首页找到「PCB 贴装与查线」。
 2. 从首页打开[校准纸](output/pdf/FirstLight.pdf)，A4 按 100% 打印，量一下 50 mm 标尺。点「试用纸上校准板」。没有投影仪时只看预览也能操作。
 3. 用 HDMI 接入投影仪。按 Win + P 选「扩展」，在软件右上角选择投影屏幕，点「打开投影」。如果选到了电脑主屏，按 Esc 退出。
 4. 固定纸和投影仪，尽量正对。把预览中的四个十字拖到与实物板框重合。依次核对左上、右上、右下、左下、中心和几个相距较远的焊盘。对不齐就先调整高度、焦距或位置。确认后才能投出贴装标记。
@@ -58,11 +92,11 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3
-.\.venv\Scripts\python.exe -m PyInstaller --onedir --windowed --name DeskMatePCB --add-data "examples/FirstLight.kicad_pcb:examples" --add-data "output/pdf/FirstLight.pdf:output/pdf" app.py
-.\dist\DeskMatePCB\DeskMatePCB.exe --self-test
+.\.venv\Scripts\python.exe -m PyInstaller --onedir --windowed --name DeskMate --add-data "examples/FirstLight.kicad_pcb:examples" --add-data "examples/ArrowKeys.svg:examples" --add-data "output/pdf/FirstLight.pdf:output/pdf" --add-data "output/pdf/ArrowKeys.pdf:output/pdf" app.py
+.\dist\DeskMate\DeskMate.exe --self-test
 ```
 
-重新生成 PDF 可另装 reportlab 和 fonttools，执行 `python -m examples.print_sheet 路径/NotoSansSC-VF.ttf`。日常使用无需安装这两个包。
+重新生成 PDF 可另装 reportlab 和 fonttools，执行 `python -m examples.print_sheet 路径/NotoSansSC-VF.ttf`。方向键练习纸使用相同方式执行 examples.key_sheet。日常使用无需安装这两个包。
 
 ## 为什么从板图开始
 

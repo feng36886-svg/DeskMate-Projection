@@ -6,22 +6,19 @@ from dataclasses import asdict
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
-    QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
-    QPushButton,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
@@ -32,61 +29,16 @@ from PySide6.QtWidgets import (
 )
 
 from board import natural
+from display import DisplayControls
+from guide import DEMO, GuideWindow, open_plan
+from guide_data import FILTER, TYPES
 from loader import candidates, load
-from projection import Surface, default_quad, valid_quad
+from projection import Surface, default_quad
 from rack import Rack
 from style import STYLE
+from ui import button, combo, label, panel, row, spin
 
 SAMPLE = Path(__file__).resolve().parent / "examples" / "FirstLight.kicad_pcb"
-
-
-def label(text="", name="sub"):
-    l = QLabel(text)
-    l.setTextFormat(Qt.PlainText)
-    l.setObjectName(name)
-    return l
-
-
-def button(text, fn, primary=False, toggle=False):
-    b = QPushButton(text)
-    b.setCursor(Qt.PointingHandCursor)
-    if primary:
-        b.setObjectName("primary")
-    b.setCheckable(toggle)
-    b.clicked.connect(lambda _: fn())
-    return b
-
-
-def panel():
-    frame = QFrame()
-    frame.setObjectName("panel")
-    box = QVBoxLayout(frame)
-    box.setContentsMargins(16, 14, 16, 14)
-    box.setSpacing(10)
-    return frame, box
-
-
-def row(*widgets):
-    box = QHBoxLayout()
-    box.setSpacing(8)
-    for w in widgets:
-        if w is None:
-            box.addStretch()
-        else:
-            box.addWidget(w, 1 if w.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored else 0)
-    return box
-
-
-def spin(limit=99):
-    w = QSpinBox()
-    w.setRange(1, limit)
-    return w
-
-
-def combo(items):
-    box = QComboBox()
-    box.addItems(items)
-    return box
 
 
 class Cancelled(Exception):
@@ -101,15 +53,16 @@ def choose(labels):
     return names.index(name)
 
 
-class Desk(QMainWindow):
+class Desk(DisplayControls, QMainWindow):
     def __init__(self, storage=None):
         super().__init__()
-        self.setWindowTitle("DeskMate  ·  PCB 实物投影助手")
+        self.setWindowTitle("DeskMate  ·  实物投影助手")
         self.resize(1300, 850)
         self.setAcceptDrops(True)
         self.storage = Path(
             storage or QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
         )
+        self.guide = None
         self.board = None
         self.output = None
         self.black = self.checked = self.calibrating = self.net_mode = False
@@ -141,7 +94,7 @@ class Desk(QMainWindow):
         layout.addLayout(
             row(
                 label("◈  DeskMate", "logo"),
-                label("PCB 实物投影"),
+                label("实物投影"),
                 None,
                 self.openbtn,
                 self.exportbtn,
@@ -155,25 +108,47 @@ class Desk(QMainWindow):
         layout.addWidget(self.stack, 1)
         home, box = panel()
         box.addStretch()
-        for text, name in [
-            ("01    导入板图        /        02    对齐实物        /        03    取料贴装", "hint"),
-            ("把电路板工程拖到这里", "logo"),
+        box.addWidget(label("把图纸变成实物上的分步指引", "logo"), 0, Qt.AlignHCenter)
+        box.addWidget(label("拖入设计文件，或选一个例子先走一遍。", "sub"), 0, Qt.AlignHCenter)
+        box.addSpacing(22)
+        options = QHBoxLayout()
+        options.setSpacing(20)
+        options.addStretch()
+        for title, note, actions in [
             (
-                "嘉立创 EDA 专业版    .epcb2    .eprj3    .epro2       或       KiCad    .kicad_pcb",
-                "sub",
+                "视觉说明书",
+                "照片、PDF、SVG 或已有的 .dguide 文件",
+                [
+                    ("导入图纸或说明书", self.browse_guide),
+                    ("试用方向键装配", lambda: self.open(DEMO)),
+                    ("打开方向键练习纸   PDF", lambda: self.paper("ArrowKeys.pdf")),
+                ],
+            ),
+            (
+                "PCB 贴装与查线",
+                "嘉立创 EDA 专业版 或 KiCad",
+                [
+                    ("打开 PCB 工程", self.browse),
+                    ("试用纸上校准板", lambda: self.open(SAMPLE)),
+                    ("打开配套校准纸   PDF", self.paper),
+                    ("打开工程文件夹", self.folder),
+                ],
             ),
         ]:
-            box.addWidget(label(text, name), 0, Qt.AlignHCenter)
-        box.addSpacing(12)
-        box.addWidget(button("   选择 PCB 文件   ", self.browse, True), 0, Qt.AlignHCenter)
-        box.addWidget(button("打开工程文件夹", self.folder), 0, Qt.AlignHCenter)
-        box.addWidget(
-            button("试用纸上校准板   ·   100 × 60 mm", lambda: self.open(SAMPLE)), 0, Qt.AlignHCenter
-        )
-        box.addWidget(button("打开配套校准纸   PDF", self.paper), 0, Qt.AlignHCenter)
+            frame, col = panel()
+            frame.setMinimumWidth(350)
+            col.addWidget(label(title, "section"))
+            col.addWidget(label(note))
+            col.addSpacing(10)
+            for i, (text, fn) in enumerate(actions):
+                col.addWidget(button(text, fn, i == 0))
+            col.addStretch()
+            options.addWidget(frame)
+        options.addStretch()
+        box.addLayout(options)
         box.addSpacing(20)
         box.addWidget(
-            label("投影仪用 HDMI 接到电脑，按 Win + P 选择「扩展」。单屏可以先检查工程。"),
+            label("按 Win + P 选择「扩展」，把投影仪设为第二块屏幕。单屏也能编辑和预览。"),
             0,
             Qt.AlignHCenter,
         )
@@ -297,17 +272,26 @@ class Desk(QMainWindow):
         self.timer.timeout.connect(self.pulse)
         self.timer.start(530)
 
-    def paper(self):
-        from PySide6.QtGui import QDesktopServices
+    def paper(self, filename="FirstLight.pdf"):
         from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
 
-        path = Path(__file__).resolve().parent / "output" / "pdf" / "FirstLight.pdf"
+        path = Path(__file__).resolve().parent / "output" / "pdf" / filename
         if not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-            QMessageBox.warning(self, "无法打开校准纸", "请使用 PDF 阅读器打开 FirstLight.pdf。")
+            QMessageBox.warning(self, "无法打开练习纸", "请使用 PDF 阅读器打开 " + filename)
+
+    def browse_guide(self):
+        path = QFileDialog.getOpenFileName(self, "导入视觉说明书或底图", "", FILTER)[0]
+        if path:
+            self.open(path)
 
     def browse(self):
         path = QFileDialog.getOpenFileName(
-            self, "选择电路板", "", "PCB 工程 (*.epcb2 *.eprj3 *.epro2 *.kicad_pcb)"
+            self,
+            "打开工程或说明书",
+            "",
+            "所有项目 (*.epcb2 *.eprj3 *.epro2 *.kicad_pcb *.dguide *.svg *.pdf *.png *.jpg *.jpeg *.webp *.bmp);;PCB 工程 (*.epcb2 *.eprj3 *.epro2 *.kicad_pcb);;"
+            + FILTER,
         )[0]
         if path:
             self.open(path)
@@ -325,6 +309,18 @@ class Desk(QMainWindow):
         self.open(event.mimeData().urls()[0].toLocalFile())
 
     def open(self, path):
+        if Path(path).suffix.lower() in TYPES:
+            plan = open_plan(self, path)
+            if plan is None:
+                return
+            self.stop()
+            self.guide = GuideWindow(self, plan, path)
+            if self.isMaximized():
+                self.guide.showMaximized()
+            else:
+                self.guide.show()
+            self.hide()
+            return
         try:
             files = candidates(path)
             f = files[choose([p.name for p in files])] if len(files) > 1 else files[0]
@@ -431,6 +427,15 @@ class Desk(QMainWindow):
             self.status.setText("已导出原始板面坐标、料位、焊盘和网络   " + path)
 
     def help(self):
+        if self.stack.currentIndex() == 0:
+            QMessageBox.information(
+                self,
+                "从图纸到实物",
+                "点「试用方向键装配」可直接体验四步说明书。\n\n"
+                "导入自己的俯拍图、平面图或 PDF 单页。在图上标出从哪拿、放在哪，补上操作和检查提示。选择保存说明书即可打包分发。\n\n"
+                "按 Win + P 选扩展，打开投影并将四角对准整张底图对应的平面范围。相机视角或物件位置有变化时需要重新对齐。",
+            )
+            return
         QMessageBox.information(
             self,
             "三步开始",
@@ -721,60 +726,6 @@ class Desk(QMainWindow):
             QMessageBox.warning(self, "读取失败", "请检查照片格式和尺寸。")
         self.show_rack()
 
-    def screens(self, *_):
-        self.stop()
-        self.monitors = list(QGuiApplication.screens())
-        with QSignalBlocker(self.screen):
-            self.screen.clear()
-            for i, m in enumerate(self.monitors):
-                w, h = self.resolution(m)
-                self.screen.addItem(
-                    f"屏幕 {i + 1}   ·   {w} × {h}"
-                    + ("   主屏" if m == QGuiApplication.primaryScreen() else "")
-                )
-                try:
-                    m.geometryChanged.connect(self.geometry_changed, Qt.UniqueConnection)
-                except (RuntimeError, TypeError):
-                    pass
-            self.screen.setCurrentIndex(
-                next((i for i, m in enumerate(self.monitors) if m != QGuiApplication.primaryScreen()), 0)
-            )
-        self.screen_change()
-
-    def geometry_changed(self, *_):
-        self.stop()
-        self.screen_change()
-
-    def resolution(self, m):
-        return (
-            round(m.size().width() * m.devicePixelRatio()),
-            round(m.size().height() * m.devicePixelRatio()),
-        )
-
-    def screen_change(self):
-        if self.screen.currentIndex() < 0:
-            return
-        self.stop()
-        self.monitor = self.monitors[self.screen.currentIndex()]
-        self.res = self.resolution(self.monitor)
-        if self.board:
-            self.load_quad()
-            self.refresh()
-
-    def quadkey(self):
-        return f"{self.monitor.name()} {self.res} {self.side} {self.rotation}"
-
-    def load_quad(self):
-        self.checked = False
-        self.calibrating = False
-        self.corner = 0
-        self.quad = self.meta.get("quads", {}).get(self.quadkey())
-        if not valid_quad(self.quad):
-            self.quad = default_quad(self.board, self.res[0] / self.res[1], self.rotation)
-        if self.output:
-            self.calibrating = True
-        self.sync_controls()
-
     def rotate(self):
         self.rotation = (self.rotation + 1) % 4
         self.turn.setText(f"旋转 {self.rotation * 90}°")
@@ -793,52 +744,6 @@ class Desk(QMainWindow):
         if self.shown_groups is self.groups:
             self.refresh()
 
-    def select_corner(self, i):
-        self.corner = i
-        self.sync_controls()
-
-    def move_point(self, x, y):
-        if not self.calibrating:
-            return
-        test = self.quad.copy()
-        test[self.corner] = [min(1, max(0, x)), min(1, max(0, y))]
-        if valid_quad(test):
-            self.quad = test
-        self.redraw()
-
-    def confirm(self):
-        if self.black or not self.calibrating or not valid_quad(self.quad):
-            return
-        self.meta.setdefault("quads", {})[self.quadkey()] = [v.copy() for v in self.quad]
-        self.calibrating = False
-        self.checked = bool(self.output)
-        self.persist()
-        self.sync_controls()
-        self.refresh()
-
-    def toggle_output(self):
-        if self.output:
-            self.stop()
-            return
-        if not self.board:
-            return
-        self.output = Surface(self, True)
-        self.output.setScreen(self.monitor)
-        self.output.setGeometry(self.monitor.geometry())
-        self.output.showFullScreen()
-        self.power.setChecked(True)
-        self.power.setText("关闭投影")
-        self.calibrate()
-        if self.monitor != self.screen_handle():
-            self.activateWindow()
-
-    def screen_handle(self):
-        return self.windowHandle().screen() if self.windowHandle() else QGuiApplication.primaryScreen()
-
-    def stop(self):
-        if self.output:
-            self.output.close()
-
     def disconnected(self):
         old = self.output
         self.output = None
@@ -851,13 +756,6 @@ class Desk(QMainWindow):
             self.sync_controls()
             if hasattr(self, "shown_groups"):
                 self.refresh()
-
-    def blank(self):
-        if not self.board:
-            return
-        self.black = not self.black
-        self.sync_controls()
-        self.refresh()
 
     def sync_controls(self):
         self.calbutton.setChecked(self.calibrating)
@@ -897,7 +795,12 @@ class Desk(QMainWindow):
                 self.output.update()
 
     def eventFilter(self, obj, event):
-        if event.type() != QEvent.KeyPress or QApplication.activeModalWidget() or not self.board:
+        if (
+            event.type() != QEvent.KeyPress
+            or self.isHidden()
+            or QApplication.activeModalWidget()
+            or not self.board
+        ):
             return False
         key = event.key()
         if key == Qt.Key_Escape:
@@ -988,6 +891,23 @@ def main():
             ok = window.current.ref == "R13" and not window.output.grab().isNull()
             window.mode(True)
             ok = ok and window.net == "SIGNAL" and not window.output.grab().isNull()
+            window.stop()
+            window.open(DEMO)
+            guide = window.guide
+            guide.toggle_output()
+            guide.confirm()
+            guide.advance()
+            ok = (
+                ok
+                and guide.idx == 1
+                and len(guide.board.steps) == 4
+                and not guide.output.grab().isNull()
+            )
+            from guide_data import read_plan
+
+            pdfplan = read_plan(SAMPLE.parent.parent / "output" / "pdf" / "FirstLight.pdf")
+            ok = ok and pdfplan.width > 0
+            guide.close()
             window.close()
             return 0 if ok else 3
     window = Desk()
