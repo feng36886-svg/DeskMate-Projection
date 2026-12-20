@@ -4,13 +4,21 @@
 
 ## 现场助手
 
-首页点「现场助手」，或运行 `python app.py --eye`。打开相机、照片或「试用」。相机编号从 0 开始。点击画面即可指定位置，右侧显示标记时的局部放大。可选「可能有问题」或「需要近看」。Esc 撤回，B 暂停指示。
+打开程序，选择「打开摄像头」或「打开照片」。没有外设时点「用示例图试一试」。首页右上角的「连接设备」显示摄像头设置、可用扩展屏和本机模型的配置状态。设备列表不会自动打开相机。
 
-![用方向键示例图测试本机识别](docs/eye.png)
+![现场助手首页](docs/start.png)
+
+**帮我找**　输入你要找的物品，按回车。点画面可以放大细节，右键可标记疑点、请求近看或让本机 AI 检查异常。Esc 清除标记。
+
+**带我做**　写下目标，点「带我做」。每轮只显示准备项、当前一步和核对提示。可点「朗读」用 Windows 语音播报。相机模式等你确认后再拍一帧，照片模式可以补拍继续。点击撤回会丢弃待返回的识别结果，本机已开始的计算可能还要一会儿才结束。
+
+涉及吸尘器换电池等维修任务时，当前版本使用固定的外观核对流程。本机视觉模型尝试定位外部铭牌与连接位置，目标不明确时要求补拍。软件不会查询厂商数据库或验证具体型号，不代替对应机型的维修说明。对外壳曲面、高低差明显的零件或正在移动的物品，优先在相机画面中核对。
+
+![用示例图寻找向上键](docs/eye.png)
 
 **本机识别** 使用本机视觉模型。设置 DESK_VISION_PORT、DESK_VISION_MODEL 和可选的 DESK_VISION_KEY 即可接入运行在 127.0.0.1 的图文 chat completions 服务。也可在应用数据目录 DeskMatePCB 下用 vision-local.json 指明 llama.cpp 的 server、weights、projector 三个绝对路径，projector 是视觉投影权重文件。只使用自己信任的本地配置和可执行文件。模型首次加载需要时间，识别期间可以撤回。可疑点是待复核的提示。
 
-**在实物上指位置** 需要固定相机与投影仪。按 Win + P 选择扩展，在现场助手里选择投影屏幕并打开投影。先在摄像头画面点平面工作区的左上、右上、右下、左下四角，再拖动投影十字与实物上的同四点对齐。确认后，区域内的标记会用红圈指示，区域外只在电脑画面显示。投影只显示光圈。标记约 12 秒后自动清除。遮挡检测基于像素变化，可能漏检或误判。移动设备或物件后请重新对齐。程序没有驱动实体激光器、云台或机械臂。
+**在实物上指位置** 需要固定相机与投影仪。按 Win + P 选择扩展，在「连接设备」里选择投影屏幕。打开画面后点「投到桌面」。先在摄像头画面点平面工作区的左上、右上、右下、左下四角，再拖动投影十字与实物上的同四点对齐。确认后，区域内的标记会用红圈指示，区域外只在电脑画面显示。投影只显示光圈。标记约 12 秒后自动清除。遮挡检测基于像素变化，可能漏检或误判。移动设备或物件后请重新对齐。程序没有驱动实体激光器、云台或机械臂。
 
 ### 给 AI 助手使用的 MCP 插件
 
@@ -22,7 +30,7 @@
 codex mcp add deskmate_eye -- (Resolve-Path .\.venv\Scripts\python.exe).Path -B (Resolve-Path .\eye_mcp.py).Path
 ```
 
-在现场助手中打开画面，确认「授权助手」后，同一系统账户下的本地进程可通过本机管道按需取图。授权最多 10 分钟，也可主动停止，关闭窗口或切换来源自动撤销。图片会进入发起调用的助手对话，可能由云端处理。插件不能自行启动相机或投影。没有授权时，接口不会提供画面。
+在现场助手中打开画面，确认「共享给助手」后，同一系统账户下的本地进程可通过本机管道按需取图。授权最多 10 分钟，也可主动停止，关闭窗口或切换来源自动撤销。图片会进入发起调用的助手对话，可能由云端处理。插件不能自行启动相机或投影。没有授权时，接口不会提供画面。
 
 | 工具 | 用法 |
 | --- | --- |
@@ -37,11 +45,11 @@ codex mcp add deskmate_eye -- (Resolve-Path .\.venv\Scripts\python.exe).Path -B 
 
 ## 运行
 
-安装 Python 3.12，下载并解压项目，在 Windows 上双击 **start.cmd**。首次运行会在项目内创建虚拟环境并下载依赖。如果已有本地打包版本，启动 DeskMate.exe，保留旁边的 _internal 文件夹。
+可运行 python app.py --projects 直接进入图纸工具。安装 Python 3.12，下载并解压项目，在 Windows 上双击 **start.cmd**。首次运行会在项目内创建虚拟环境并下载依赖。如果已有本地打包版本，启动 DeskMateAssist.exe，保留旁边的 _internal 文件夹。
 
 ## 先用四张纸片体验
 
-1. 首页点「试用方向键装配」。程序从[示例 SVG](examples/ArrowKeys.svg) 读取四个步骤。电脑上能直接编辑和预览。
+1. 从首页进入「图纸与 PCB」，点「试用方向键装配」。程序从[示例 SVG](examples/ArrowKeys.svg) 读取四个步骤。电脑上能直接编辑和预览。
 2. 想试实物投影，可以打印[方向键练习纸](output/pdf/ArrowKeys.pdf)。剪下四张纸键帽，按方向放到左侧的深色格子里。
 3. 用 HDMI 接投影仪，按 Win + P 选「扩展」。选择投影屏幕，点「打开投影」。在电脑预览中拖动四角，对准练习纸的四个十字。核对中间位置后确认。
 4. 青色虚框告诉你从哪里拿，黄色实框标出放哪里。核对箭头朝向，按空格确认并继续。左右键切换，B 黑屏，Esc 关闭投影。输入文字时先离开文本框再使用快捷键。
@@ -73,7 +81,7 @@ codex mcp add deskmate_eye -- (Resolve-Path .\.venv\Scripts\python.exe).Path -B 
 
 ![用配套纸板演示 R12 和同组待贴位置](docs/placement.png)
 
-1. 在首页找到「PCB 贴装与查线」。
+1. 从首页进入「图纸与 PCB」，找到「PCB 贴装与查线」。
 2. 从首页打开[校准纸](output/pdf/FirstLight.pdf)，A4 按 100% 打印，量一下 50 mm 标尺。点「试用纸上校准板」。没有投影仪时只看预览也能操作。
 3. 用 HDMI 接入投影仪。按 Win + P 选「扩展」，在软件右上角选择投影屏幕，点「打开投影」。如果选到了电脑主屏，按 Esc 退出。
 4. 固定纸和投影仪，尽量正对。把预览中的四个十字拖到与实物板框重合。依次核对左上、右上、右下、左下、中心和几个相距较远的焊盘。对不齐就先调整高度、焦距或位置。确认后才能投出贴装标记。
@@ -123,8 +131,8 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pyinstaller==6.22.3
-.\.venv\Scripts\python.exe -m PyInstaller --onedir --windowed --name DeskMate --add-data "examples/FirstLight.kicad_pcb:examples" --add-data "examples/ArrowKeys.svg:examples" --add-data "output/pdf/FirstLight.pdf:output/pdf" --add-data "output/pdf/ArrowKeys.pdf:output/pdf" app.py
-.\dist\DeskMate\DeskMate.exe --self-test
+.\.venv\Scripts\python.exe -m PyInstaller --onedir --windowed --name DeskMateAssist --exclude-module mcp --add-data "examples/FirstLight.kicad_pcb:examples" --add-data "examples/ArrowKeys.svg:examples" --add-data "output/pdf/FirstLight.pdf:output/pdf" --add-data "output/pdf/ArrowKeys.pdf:output/pdf" app.py
+.\dist\DeskMateAssist\DeskMateAssist.exe --self-test
 ```
 
 重新生成 PDF 可另装 reportlab 和 fonttools，执行 `python -m examples.print_sheet 路径/NotoSansSC-VF.ttf`。方向键练习纸使用相同方式执行 examples.key_sheet。日常使用无需安装这两个包。

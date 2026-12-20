@@ -92,10 +92,11 @@ class Desk(DisplayControls, QMainWindow):
         self.openbtn = button("打开工程", self.browse)
         self.exportbtn = button("导出清单", self.export)
         self.helpbtn = button("使用说明", self.help)
+        self.fieldbtn = button("‹  现场助手", self.open_eye)
         layout.addLayout(
             row(
                 label("◈  DeskMate", "logo"),
-                label("实物投影"),
+                self.fieldbtn,
                 None,
                 self.openbtn,
                 self.exportbtn,
@@ -109,11 +110,10 @@ class Desk(DisplayControls, QMainWindow):
         layout.addWidget(self.stack, 1)
         home, box = panel()
         box.addStretch()
-        box.addWidget(label("看现场，指位置", "logo"), 0, Qt.AlignHCenter)
-        box.addWidget(label("可以直接看摄像头或照片，也可以从设计文件开始。", "sub"), 0, Qt.AlignHCenter)
-        box.addWidget(
-            button("   现场助手    ·    摄像头与指示   ", self.open_eye, True), 0, Qt.AlignHCenter
-        )
+        box.addWidget(label("图纸与 PCB", "logo"), 0, Qt.AlignHCenter)
+        box.addWidget(label("拖入工程文件，或选择一种工作方式。", "sub"), 0, Qt.AlignHCenter)
+        for control in (self.screen, self.power, self.pause, self.openbtn, self.exportbtn):
+            control.hide()
         box.addSpacing(22)
         options = QHBoxLayout()
         options.setSpacing(20)
@@ -276,11 +276,12 @@ class Desk(DisplayControls, QMainWindow):
         self.timer.timeout.connect(self.pulse)
         self.timer.start(530)
 
-    def open_eye(self):
+    def open_eye(self, entry=False):
         from eye import EyeWindow
 
         self.stop()
         self.eye = EyeWindow(self)
+        self.eye.return_to_desk = not entry
         if self.isMaximized():
             self.eye.showMaximized()
         else:
@@ -364,6 +365,8 @@ class Desk(DisplayControls, QMainWindow):
         self.title.setText(f"{b.name[:20]}   ·   {b.width:.2f} × {b.height:.2f} mm")
         self.title.setToolTip(f"{b.name}   ·   {b.width:.2f} × {b.height:.2f} mm")
         self.stack.setCurrentIndex(1)
+        for control in (self.screen, self.power, self.pause, self.openbtn, self.exportbtn):
+            control.show()
         self.exportbtn.setEnabled(True)
         self.power.setEnabled(True)
         self.pause.setEnabled(True)
@@ -933,14 +936,17 @@ def main():
             return 0 if ok else 3
     window = Desk()
     size = app.primaryScreen().availableGeometry().size()
-    if size.width() < 1320 or size.height() < 880:
-        window.showMaximized()
+    if len(sys.argv) == 1 or sys.argv[1:] == ["--eye"]:
+        if size.width() < 1160 or size.height() < 790:
+            window.setWindowState(Qt.WindowMaximized)
+        window.open_eye(entry=True)
     else:
-        window.show()
-    if sys.argv[1:] == ["--eye"]:
-        window.open_eye()
-    elif len(sys.argv) > 1:
-        window.open(sys.argv[1])
+        if size.width() < 1320 or size.height() < 880:
+            window.showMaximized()
+        else:
+            window.show()
+        if sys.argv[1:] != ["--projects"]:
+            window.open(sys.argv[1])
     return app.exec()
 
 

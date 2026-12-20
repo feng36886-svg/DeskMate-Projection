@@ -3,3 +3,4 @@ kiutils==1.4.8
 defusedxml==0.7.1
 pypdfium2==5.15.2
 opencv-python-headless==5.1.0.95
+pywin32==312; platform_system=="Windows"

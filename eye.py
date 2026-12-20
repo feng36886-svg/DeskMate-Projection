@@ -9,28 +9,25 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QHBoxLayout,
     QLineEdit,
     QMainWindow,
     QMessageBox,
-    QSizePolicy,
     QSpinBox,
-    QStackedWidget,
-    QVBoxLayout,
     QWidget,
 )
 
 from display import DisplayControls
-from eye_core import KINDS, SHARE, Scene, crop, jpeg
+from eye_core import KINDS, SHARE, Scene, jpeg
+from eye_layout import build_field
 from eye_link import EyeLink
 from eye_model import LocalVision
+from field_steps import Speaker, Walkthrough
 from guide_data import raster
-from projection import Surface, valid_quad
-from ui import button, combo, label, panel, row
+from projection import valid_quad
 
 
 def qimage(frame):
@@ -45,9 +42,10 @@ def as_frame(image):
 
 
 class Camera(threading.Thread):
-    def __init__(self, index):
+    def __init__(self, index, resolution):
         super().__init__(daemon=True)
         self.index = index
+        self.resolution = resolution
         self.halt = threading.Event()
         self.frame = None
         self.error = ""
@@ -59,8 +57,8 @@ class Camera(threading.Thread):
             if not stream.isOpened():
                 self.error = "没有打开摄像头。请检查设备、权限或换一个编号，也可打开照片。"
                 return
-            stream.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            stream.set(cv2.CAP_PROP_FRAME_WIDTH, self.resolution[0])
+            stream.set(cv2.CAP_PROP_FRAME_HEIGHT, self.resolution[1])
             failures = 0
             while not self.halt.is_set():
                 ok, im = stream.read()
@@ -142,7 +140,7 @@ class Monitor(QWidget):
         if m and not s.black and not s.picking and not s.calibrating:
             c = pos(m.x, m.y)
             reticle(p, c, 1, s.phase)
-            text = KINDS[m.kind] + "   " + m.label
+            text = m.label if m.source == "手动" else KINDS[m.kind] + "   " + m.label
             width = min(b.width() - 5, p.fontMetrics().horizontalAdvance(text) + 24)
             x = max(b.left(), min(c.x() - width / 2, b.right() - width))
             y = c.y() - 65 if c.y() > b.top() + 68 else c.y() + 30
@@ -154,14 +152,39 @@ class Monitor(QWidget):
             p.drawText(
                 r, Qt.AlignCenter, p.fontMetrics().elidedText(text, Qt.ElideRight, int(width - 8))
             )
+            if not s.zoom.isNull():
+                edge = min(198, self.width() * 0.24, self.height() * 0.38)
+                left = self.width() - edge - 18 if c.x() < self.width() / 2 else 18
+                top = self.height() - edge - 18 if c.y() < self.height() / 2 else 18
+                target = QRectF(left, top, edge, edge)
+                p.setPen(QPen(QColor("#52626f"), 1))
+                p.setBrush(QColor("#101922"))
+                p.drawRoundedRect(target.adjusted(-6, -32, 6, 6), 10, 10)
+                p.setPen(QColor("#b8d0d7"))
+                p.drawText(
+                    QRectF(left + 4, top - 30, edge - 6, 26), Qt.AlignLeft | Qt.AlignVCenter, "局部放大"
+                )
+                # Magnify the chosen point even on a large monitor.
+                side = min(s.zoom.width(), edge * self.image.width() / max(1, b.width()) / 2.3)
+                x0 = max(0, min(m.x * self.image.width() - side / 2, self.image.width() - side))
+                y0 = max(0, min(m.y * self.image.height() - side / 2, self.image.height() - side))
+                p.drawImage(target, s.zoom, QRectF(x0, y0, side, side))
         p.end()
 
     def mousePressEvent(self, e):
         b = self.box()
-        if e.button() != Qt.LeftButton or self.image.isNull() or not b.contains(e.position()):
+        if self.image.isNull() or not b.contains(e.position()):
             return
         x, y = (e.position().x() - b.x()) / b.width(), (e.position().y() - b.y()) / b.height()
-        self.s.click_at(x, y)
+        if e.button() == Qt.LeftButton:
+            self.s.click_at(x, y)
+        elif e.button() == Qt.RightButton and not self.s.picking and not self.s.black:
+            anchor = self.s.scene.snap()
+            act = self.s.mode.exec(e.globalPosition().toPoint())
+            if act and act.data() == "check":
+                self.s.inspect(True)
+            elif act and self.s.scene.epoch == anchor.epoch:
+                self.s.click_at(x, y, act.data(), anchor)
 
 
 class EyeWindow(DisplayControls, QMainWindow):
@@ -170,7 +193,8 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.owner = owner
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("DeskMate  ·  现场助手")
-        self.resize(1280, 805)
+        self.return_to_desk = True
+        self.resize(1140, 760)
         self.scene = Scene()
         self.link = EyeLink(self, self.remote)
         self.camera = None
@@ -191,98 +215,13 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.last_marker = None
         self.last_tick = 0
         self.bridge_log = ""
-        root = QWidget()
-        root.setObjectName("root")
-        self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(14)
-        self.screen = combo([])
-        self.screen.setMaximumWidth(236)
-        self.screen.currentIndexChanged.connect(self.screen_change)
-        self.power = button("打开投影", self.toggle_output, toggle=True)
-        self.pause = button("黑屏  B", self.blank, toggle=True)
-        self.share = button("授权助手", self.authorize, toggle=True)
-        layout.addLayout(
-            row(
-                button("‹  返回", self.close),
-                label("现场助手", "logo"),
-                None,
-                self.share,
-                self.screen,
-                self.power,
-                self.pause,
-            )
-        )
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        layout.addLayout(body, 1)
-        pane, l = panel()
-        body.addWidget(pane, 7)
-        self.device = QSpinBox()
-        self.device.setRange(0, 12)
-        self.device.setToolTip("有多个摄像头时，关闭后切换编号再打开")
-        self.camera_btn = button("打开摄像头", self.camera_click, True)
-        self.state = label("等待画面", "hint")
-        l.addLayout(
-            row(
-                self.state,
-                None,
-                label("设备"),
-                self.device,
-                self.camera_btn,
-                button("打开照片", self.photo),
-                button("试用", self.example),
-            )
-        )
-        self.tabs = QStackedWidget()
-        self.monitor_view = Monitor(self)
-        self.preview = Surface(self)
-        self.tabs.addWidget(self.monitor_view)
-        self.tabs.addWidget(self.preview)
-        l.addWidget(self.tabs, 1)
-        self.hint = label()
-        self.hint.setWordWrap(True)
-        l.addWidget(self.hint)
-        self.align = button("标定工作区", self.calibrate)
-        self.confirm_btn = button("确认对齐", self.confirm, True)
-        self.mode = combo(["指这里", "可能有问题", "需要近看"])
-        self.clearbtn = button("撤回标记  Esc", self.clear)
-        l.addLayout(row(self.mode, self.clearbtn, None, self.align, self.confirm_btn))
-        pane, r = panel()
-        pane.setMinimumWidth(336)
-        body.addWidget(pane, 3)
-        r.addWidget(label("看一眼", "section"))
-        self.query = QLineEdit()
-        self.query.setMaxLength(300)
-        self.query.setPlaceholderText("想让我找什么，或者检查哪里？")
-        self.query.returnPressed.connect(self.inspect)
-        r.addWidget(self.query)
-        self.inspect_btn = button("本机识别", self.inspect, True)
-        self.check_btn = button("找可疑处", lambda: self.inspect(True))
-        r.addLayout(row(self.inspect_btn, self.check_btn))
-        self.message = label("点击画面可以直接指位置。本机识别只处理你选中的这一帧。")
-        self.message.setWordWrap(True)
-        self.message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        r.addWidget(self.message)
-        r.addSpacing(8)
-        self.badge = label("局部细节", "section")
-        r.addWidget(self.badge)
-        self.magnifier = label("标记后在这里放大")
-        self.magnifier.setAlignment(Qt.AlignCenter)
-        self.magnifier.setMinimumHeight(135)
-        self.magnifier.setStyleSheet("background:#0c151b;border-radius:9px;")
-        r.addWidget(self.magnifier, 1)
-        self.description = label("暂无标记", "hint")
-        self.description.setWordWrap(True)
-        self.description.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        r.addWidget(self.description)
-        self.log = label("助手共享已关闭。画面留在本机。")
-        self.log.setWordWrap(True)
-        self.log.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        r.addWidget(self.log)
-        self.foot = label("指示方式    红色光圈  /  平面投影      ·      未连接实体激光器")
-        layout.addLayout(row(self.foot, None, label("Esc  撤回 / 退出投影")))
+        self.zoom = QImage()
+        self.started_at = 0
+        self.request_epoch = None
+        self.speaker = Speaker()
+        self.walk = None
+        self.problem = ""
+        build_field(self, Monitor)
         self.screens()
         self.sync_controls()
         app = QApplication.instance()
@@ -293,7 +232,30 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(34)
 
+    def show_projects(self):
+        self.return_to_desk = True
+        self.close()
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if (
+            len(urls) == 1
+            and urls[0].isLocalFile()
+            and Path(urls[0].toLocalFile()).suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+        ):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        self.load_photo(event.mimeData().urls()[0].toLocalFile())
+
+    def undo_corner(self):
+        if self.picking and self.picks:
+            self.picks.pop()
+            self.sync_controls()
+
     def detach(self):
+        self.walk = None
+        self.speaker.stop()
         self.stop()
         self.link.stop()
         self.scene.reset()
@@ -305,10 +267,10 @@ class EyeWindow(DisplayControls, QMainWindow):
             self.camera.halt.set()
         self.camera = None
         self.monitor_view.image = QImage()
-        self.camera_btn.setText("打开摄像头")
-        self.device.setEnabled(True)
-        self.state.setText("等待画面")
-        self.message.setText("选择画面后可提问或手动指点。")
+        self.problem = ""
+        self.query.clear()
+        self.state.clear()
+        self.message.clear()
         self.sync_controls()
 
     def camera_click(self):
@@ -316,19 +278,22 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.detach()
         if active:
             return
-        self.camera = Camera(self.device.value())
+        self.camera = Camera(
+            self.device.value(), [(1280, 720), (1920, 1080)][self.quality.currentIndex()]
+        )
         self.camera.start()
         self.received = 0
-        self.camera_btn.setText("关闭摄像头")
-        self.device.setEnabled(False)
-        self.state.setText("正在连接")
+        self.sync_controls()
 
-    def photo(self):
+    def photo(self, continue_walk=False):
         path = QFileDialog.getOpenFileName(
             self, "选择现场照片", "", "照片 (*.jpeg *.jpg *.png *.webp *.bmp)"
         )[0]
         if not path:
             return
+        self.load_photo(path, continue_walk)
+
+    def load_photo(self, path, continue_walk=False):
         try:
             f = Path(path)
             if f.stat().st_size > 64 * 1024 * 1024:
@@ -339,15 +304,22 @@ class EyeWindow(DisplayControls, QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "打开失败", str(exc)[:150])
             return
+        previous = self.walk
         self.load_still(im)
+        if continue_walk and previous:
+            self.walk = previous
+            self.query.setText(previous.goal)
+            self.inspect(guided=True)
 
     def example(self):
-        from guide_data import read_plan
         from guide import DEMO
+        from guide_data import read_plan
 
         self.load_still(read_plan(DEMO).image)
         self.query.setText("左侧深色键帽中，向上的那一颗在哪？")
-        self.message.setText("这是示例图。点「本机识别」找键帽，也可以直接点图标记。")
+        self.state.setText("示例图")
+        self.message.clear()
+        self.redraw()
 
     def load_still(self, image):
         self.detach()
@@ -374,7 +346,8 @@ class EyeWindow(DisplayControls, QMainWindow):
         cam = self.camera
         if cam and cam.error:
             self.detach()
-            self.message.setText(cam.error)
+            self.problem = cam.error
+            self.sync_controls()
         elif cam and cam.frame:
             stamp, im = cam.frame
             if stamp > self.received and now - stamp < 1:
@@ -383,7 +356,8 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.scene.tick()
         if self.scene.image is None and self.board:
             self.detach()
-            self.message.setText("连接中断。标记、投影和共享都已停止。")
+            self.problem = "摄像头已断开，投影和共享已停止。"
+            self.sync_controls()
         if not self.scene.shared_until and self.link.server.isListening():
             self.link.stop()
             self.sync_controls()
@@ -394,11 +368,52 @@ class EyeWindow(DisplayControls, QMainWindow):
             self.phase = not self.phase
             self.redraw()
 
-    def inspect(self, review=False):
-        if self.busy or self.scene.image is None or self.calibrating or self.picking:
-            return
+    def read_aloud(self):
+        try:
+            self.speaker.read(self.message.text())
+        except Exception:
+            QMessageBox.information(self, "朗读不可用", "请检查 Windows 是否安装中文语音。")
+
+    def end_task(self):
+        self.walk = None
         self.clear()
-        anchor = self.scene.snap()
+        self.query.clear()
+        self.sync_controls()
+
+    def begin_task(self):
+        goal = self.query.text().strip()
+        if not goal:
+            self.query.setFocus()
+            self.query.setPlaceholderText("先写目标，例如「给吸尘器换电池」")
+            return
+        self.walk = Walkthrough(goal)
+        self.inspect(guided=True)
+
+    def continue_task(self):
+        if not self.walk or self.busy:
+            return
+        if self.scene.live:
+            self.inspect(guided=True)
+        else:
+            self.photo(continue_walk=True)
+
+    def inspect(self, review=False, guided=False):
+        if self.busy or self.scene.image is None or self.calibrating or self.picking or self.black:
+            return
+        if not guided:
+            self.walk = None
+        task = self.walk if guided else None
+        self.clear()
+        self.query.clearFocus()
+        try:
+            anchor = self.scene.snap()
+        except ValueError:
+            self.detach()
+            self.problem = "画面中断，请重新连接摄像头。"
+            self.sync_controls()
+            return
+        self.request_epoch = anchor.epoch
+        self.started_at = time.monotonic()
         data = jpeg(self.scene.image)
         question = self.query.text().strip() or "识别图中主要物品，指出最相关的一处。"
         if review:
@@ -406,13 +421,13 @@ class EyeWindow(DisplayControls, QMainWindow):
                 "仅检查可见异常，指出最值得复核的一处，没有明显异常请不要猜测。" + self.query.text()
             )
         self.busy = True
-        self.message.setText("本机正在观察这一帧，首次加载可能需要几十秒。")
+        self.message.clear()
         self.sync_controls()
         answers, vision = self.answers, self.vision
 
         def run():
             try:
-                answers.put((anchor, vision.inspect(data, question), None))
+                answers.put((anchor, vision.inspect(data, question, walkthrough=task), None))
             except Exception as e:
                 answers.put((anchor, None, str(e)[:150]))
 
@@ -420,14 +435,35 @@ class EyeWindow(DisplayControls, QMainWindow):
 
     def result(self, anchor, data, error):
         self.busy = False
+        self.request_epoch = None
         self.sync_controls()
         if self.scene.epoch != anchor.epoch:
             return
         if error or not isinstance(data, dict):
             self.message.setText("识别未完成。" + (error or "返回格式不正确。"))
+            self.redraw()
             return
         obs = str(data.get("observation", ""))[:180]
         reason = str(data.get("reason", ""))[:150]
+        if self.walk:
+            if self.scene.live:
+                from eye_core import changed, coordinate
+
+                try:
+                    x, y = coordinate(data.get("x")), coordinate(data.get("y"))
+                except ValueError:
+                    x, y = 0.5, 0.5
+                if changed(anchor.sample, self.scene.sample, x, y):
+                    self.message.setText("画面已变化，请重新观察。")
+                    self.redraw()
+                    return
+            if self.walk.service and not self.walk.has_target(data):
+                data = dict(data, x=None, y=None)
+            obs = self.walk.explain(data)
+        if data.get("x") is None or data.get("y") is None:
+            self.message.setText(obs or reason or "没有找到可确认的位置，请换个角度。")
+            self.redraw()
+            return
         try:
             self.scene.mark(
                 anchor,
@@ -438,14 +474,19 @@ class EyeWindow(DisplayControls, QMainWindow):
                 reason,
                 "本机估计",
             )
-            self.message.setText("本机估计    " + obs)
+            self.message.setText(obs or reason or str(data.get("label", "")))
         except ValueError as e:
-            self.message.setText("先前一帧    " + obs + "  " + str(e))
+            self.message.setText("本机观察    " + obs + "  " + str(e))
+        self.redraw()
+
+    def withdraw(self):
+        self.scene.clear()
         self.redraw()
 
     def clear(self):
+        self.speaker.stop()
         self.scene.clear()
-        self.message.setText("已撤回标记。")
+        self.message.clear()
         self.redraw()
 
     def authorize(self):
@@ -473,6 +514,7 @@ class EyeWindow(DisplayControls, QMainWindow):
                 self.link.start()
             except ValueError as exc:
                 self.message.setText(str(exc))
+                self.redraw()
                 return
             self.scene.shared_until = time.monotonic() + SHARE
             self.bridge_log = "已授权，等待助手读取。"
@@ -493,13 +535,16 @@ class EyeWindow(DisplayControls, QMainWindow):
             }[req["op"]]
         )
         if req["op"] != "look":
-            self.message.setText(self.bridge_log)
+            self.speaker.stop()
+            self.walk = None
+            self.message.clear()
         if req["op"] in ("point", "closer"):
+            self.message.setText(self.scene.marker.note)
             result["projection"] = self.projectable()
         self.redraw()
         return result
 
-    def click_at(self, x, y):
+    def click_at(self, x, y, kind="object", anchor=None):
         if self.black:
             return
         if self.picking:
@@ -516,17 +561,17 @@ class EyeWindow(DisplayControls, QMainWindow):
             self.sync_controls()
             return
         try:
-            kind = list(KINDS)[self.mode.currentIndex()]
             self.scene.mark(
-                self.scene.snap(),
+                anchor or self.scene.snap(),
                 x * 1000,
                 y * 1000,
                 kind,
-                self.query.text() or KINDS[kind],
+                {"object": "选中位置", "suspect": "请复核", "closer": "请近看"}[kind],
                 "请对准此处补拍细节。" if kind == "closer" else "手动选择的位置。",
                 "手动",
             )
-            self.message.setText("已标出当前位置。")
+            if not self.walk:
+                self.message.clear()
         except ValueError as e:
             self.message.setText(str(e))
         self.redraw()
@@ -534,7 +579,7 @@ class EyeWindow(DisplayControls, QMainWindow):
     def calibrate(self):
         if not self.board:
             return
-        self.scene.clear()
+        self.clear()
         self.checked = self.black = self.calibrating = False
         self.picking = True
         self.picks = []
@@ -548,7 +593,7 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.checked = True
         self.tabs.setCurrentIndex(0)
         self.scene.clear()
-        self.message.setText("仅在已对齐的平面内指示。相机或物体移动后请重新标定。")
+        self.message.clear()
         self.sync_controls()
 
     def to_plane(self, x, y):
@@ -589,7 +634,7 @@ class EyeWindow(DisplayControls, QMainWindow):
         )
 
     def blank(self):
-        self.scene.clear()
+        self.clear()
         self.black = not self.black
         self.sync_controls()
 
@@ -611,33 +656,35 @@ class EyeWindow(DisplayControls, QMainWindow):
 
     def sync_controls(self):
         ready = self.board is not None
-        marking = ready and not (self.picking or self.calibrating or self.black)
+        connecting = bool(self.camera) and not ready
+        self.pages.setCurrentIndex(int(ready))
+        self.back.setVisible(ready)
+        self.back.setText("关闭摄像头" if self.camera else "换画面")
+        self.projects.setVisible(not ready)
+        self.devices_btn.setVisible(not self.output)
+        self.camera_btn.setText("取消连接" if connecting else "打开摄像头")
+        self.error.setText("正在连接摄像头…" if connecting else self.problem)
         self.share.setEnabled(ready)
+        self.share.setVisible(
+            ready and (not self.picking and not self.calibrating or bool(self.scene.shared_until))
+        )
         self.share.setChecked(bool(self.scene.shared_until))
-        self.share.setText("停止共享" if self.scene.shared_until else "授权助手")
-        self.power.setEnabled(ready)
-        self.align.setVisible(bool(self.output))
-        self.mode.setEnabled(marking)
-        self.pause.setEnabled(ready)
+        self.share.setText("停止共享" if self.scene.shared_until else "共享给助手")
+        self.power.setVisible(ready and (bool(self.output) or len(self.monitors) > 1))
+        self.power.setEnabled(bool(self.output) or self.monitor != self.screen_handle())
+        self.power.setToolTip("请在连接设备中选择另一块屏幕" if not self.power.isEnabled() else "")
+        self.power.setText("关闭投影" if self.output else "投到桌面")
+        self.align.setVisible(bool(self.output) and not self.black and not self.picking)
+        self.undo_pick.setVisible(self.picking and bool(self.picks) and not self.black)
+        self.pause.setVisible(bool(self.output))
         self.pause.setChecked(self.black)
-        self.pause.setText("恢复  B" if self.black else "黑屏  B")
-        self.confirm_btn.setVisible(self.calibrating)
-        self.confirm_btn.setEnabled(not self.black)
-        self.inspect_btn.setEnabled(marking and not self.busy)
-        self.check_btn.setEnabled(marking and not self.busy)
-        if self.black:
-            hint = "指示关闭，共享暂停。按 B 恢复。"
-        elif self.picking:
-            hint = f"在相机画面点工作区的四个角。请点第 {len(self.picks) + 1} 角，顺序为左上、右上、右下、左下。"
-        elif self.calibrating:
-            hint = (
-                f"拖动投影十字，对准刚才的四角。按 1–4 选角，方向键微调。当前第 {self.corner + 1} 角。"
-            )
-        elif self.checked:
-            hint = "投影已启用。仅光圈投向框内的平面。移动支架后请重新标定。"
-        else:
-            hint = "点击画面指位置。可请求近看，也能标出需要复核的地方。"
-        self.hint.setText(hint)
+        self.pause.setText("恢复投影" if self.black else "暂停投影")
+        self.confirm_btn.setVisible(self.calibrating and not self.black)
+        self.actions.setVisible(not (self.picking or self.calibrating or self.black))
+        self.inspect_btn.setEnabled(not self.busy)
+        self.check_btn.setEnabled(not self.busy)
+        if self.settings.isVisible():
+            self.settings.refresh()
         self.redraw()
 
     def redraw(self):
@@ -648,35 +695,61 @@ class EyeWindow(DisplayControls, QMainWindow):
         m = self.scene.marker
         if m is not self.last_marker:
             self.last_marker = m
-            if m:
-                im = qimage(crop(self.scene.image, m.x, m.y))
-                self.magnifier.setPixmap(
-                    QPixmap.fromImage(im).scaled(208, 208, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                )
-            else:
-                self.magnifier.setText("标记后在这里放大")
-        if m:
+            self.zoom = self.monitor_view.image if m else QImage()
+        running = self.busy and self.request_epoch == self.scene.epoch
+        self.cancel.setVisible(running)
+        self.clearbtn.setVisible(bool(m))
+        if self.black:
+            hint = "已暂停投影和助手取图。按 B 恢复。"
+        elif self.picking:
+            corner = ("左上", "右上", "右下", "左下")[len(self.picks)]
+            hint = f"第 1 步   在画面中点工作区的{corner}角    ·    {len(self.picks) + 1} / 4"
+        elif self.calibrating:
+            hint = (
+                f"第 2 步   拖动十字对准实物四角。按 1–4 选角，方向键微调。当前第 {self.corner + 1} 角。"
+            )
+        elif running:
+            elapsed = int(time.monotonic() - self.started_at)
+            hint = f"本机正在识别   {elapsed} 秒    ·    首次加载可能需要几十秒"
+        elif m:
             seconds = max(0, round(m.until - time.monotonic()))
-            self.badge.setText(f"{KINDS[m.kind]}    ·    {m.source}    ·    {seconds} 秒")
-            msg = m.label + "\n" + m.note
-            if self.checked and not self.projectable():
-                msg += "\n超出标定区，仅在屏幕显示。"
-            self.description.setText(msg)
+            if m.source == "手动":
+                hint = "手动标记"
+            else:
+                hint = f"{m.source}   ·   {m.label}"
+            if self.checked:
+                hint += "   ·   " + ("已投到桌面" if self.projectable() else "超出工作区，仅屏幕可见")
+            hint += f"    ·    {seconds} 秒后清除"
+        elif self.busy:
+            hint = "已撤回，等待本机完成上一帧。你仍然可以点图查看。"
+        elif self.scene.reason:
+            hint = self.scene.reason
+        elif self.checked:
+            hint = "已对齐。点击工作区投出光圈，移动设备后请重新对齐。"
         else:
-            self.badge.setText("局部细节")
-            self.description.setText(self.scene.reason or "暂无标记")
+            hint = "点击画面放大细节，右键可标出疑点。"
+        self.hint.setText(hint)
+        self.message.setVisible(bool(self.message.text()) and not self.black)
+        talk = bool(self.message.text()) and not self.black and not (self.picking or self.calibrating)
+        guiding = bool(self.walk) and talk and not self.busy
+        self.feedback.setVisible(talk)
+        self.end_btn.setVisible(guiding)
+        self.continue_btn.setVisible(guiding and not self.walk.finished())
+        self.continue_btn.setText("确认，继续" if self.scene.live else "补一张照片继续")
+        self.actions.setVisible(not (self.picking or self.calibrating or self.black or guiding))
+        self.log.setVisible(bool(self.scene.shared_until))
         if self.scene.shared_until:
             left = max(0, round(self.scene.shared_until - time.monotonic()))
             self.log.setText(f"共享剩余 {left // 60}:{left % 60:02d}    " + self.bridge_log)
-        else:
-            self.log.setText("助手共享已关闭。画面留在本机。")
 
     def eventFilter(self, obj, e):
         if e.type() != QEvent.KeyPress or QApplication.activeModalWidget():
             return False
         k = e.key()
         if k == Qt.Key_Escape:
-            if self.scene.marker or (self.busy and not self.output):
+            if self.scene.marker:
+                self.withdraw()
+            elif self.busy and self.scene.epoch == self.request_epoch:
                 self.clear()
             elif self.output:
                 self.stop()
@@ -685,7 +758,7 @@ class EyeWindow(DisplayControls, QMainWindow):
             return True
         if isinstance(obj, (QLineEdit, QSpinBox)) and obj.hasFocus():
             return False
-        if k == Qt.Key_B and self.board:
+        if k == Qt.Key_B and self.output:
             if not e.isAutoRepeat():
                 self.blank()
             return True
@@ -710,6 +783,9 @@ class EyeWindow(DisplayControls, QMainWindow):
         self.detach()
         self.vision.close()
         QApplication.instance().removeEventFilter(self)
-        self.owner.show()
         self.owner.eye = None
+        if self.return_to_desk:
+            self.owner.show()
+        else:
+            self.owner.close()
         e.accept()
